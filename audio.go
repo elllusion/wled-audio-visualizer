@@ -62,13 +62,19 @@ type FeatureProcessor struct {
 	energyHist []float64
 	lastBeat   time.Time
 	bpm        float64
+	noiseFloor float64
+	maxLow     float64
+	maxMid     float64
+	maxHigh    float64
+	maxVol     float64
 }
 
 func NewFeatureProcessor(sampleRate int) *FeatureProcessor {
 	return &FeatureProcessor{
-		sampleRate: sampleRate,
-		energyHist: make([]float64, 0, 43), // ~4.3 seconds at 100ms
-		bpm:        120.0,
+		sampleRate:  sampleRate,
+		energyHist:  make([]float64, 0, 43), // ~4.3 seconds at 100ms
+		bpm:         120.0,
+		noiseFloor:  1.0, // start high, will adapt downwards
 	}
 }
 
@@ -78,13 +84,59 @@ func (p *FeatureProcessor) Compute(samples []float64) (AudioFeatures, error) {
 		return AudioFeatures{}, io.EOF
 	}
 
-	// Calculate overall volume (RMS)
-	var sumSquares float64
+	// 1. Remove DC Offset (background electrical static bias)
+	var sum float64
 	for _, s := range samples {
+		sum += s
+	}
+	dcOffset := sum / float64(n)
+	
+	// 2. Calculate overall volume (RMS) without DC offset
+	var sumSquares float64
+	for i := range samples {
+		s := samples[i] - dcOffset // zero-center the sample
+		samples[i] = s             // update for FFT
 		sumSquares += s * s
 	}
 	rms := math.Sqrt(sumSquares / float64(n))
-	vol := math.Min(rms*2.0, 1.0)
+
+	// 3. Dynamic Noise Floor Tracking
+	// If current volume is lower than recorded noise floor, adapt instantly.
+	// We add a tiny margin so it slowly forgets a temporary zero-drop and adapts to continuous new noise floors.
+	if rms < p.noiseFloor {
+		p.noiseFloor = rms
+	} else {
+		// Slowly drift up to track varying noise conditions over time
+		p.noiseFloor += 0.00001
+	}
+
+	// Subtract noise floor with a small padding
+	effectiveRMS := rms - (p.noiseFloor * 1.5)
+	if effectiveRMS < 0 {
+		effectiveRMS = 0
+	}
+	
+	// Apply Auto Gain Control to volume
+	p.maxVol *= 0.98
+	if effectiveRMS > p.maxVol {
+		p.maxVol = effectiveRMS
+	}
+	if p.maxVol < 0.01 {
+		p.maxVol = 0.01
+	}
+
+	vol := math.Min(effectiveRMS/p.maxVol, 1.0)
+
+	// If no effective volume, just return 0 to avoid flashing lights on pure static
+	if vol == 0 {
+		return AudioFeatures{
+			Volume: 0,
+			Low:    0,
+			Mid:    0,
+			High:   0,
+			BPM:    p.bpm,
+		}, nil
+	}
 
 	// FFT Processing
 	fft := fourier.NewFFT(n)
@@ -107,10 +159,31 @@ func (p *FeatureProcessor) Compute(samples []float64) (AudioFeatures, error) {
 		}
 	}
 
-	// Normalize energies (heuristic max values)
-	low := math.Min(math.Sqrt(lowEnergy)/50.0, 1.0)
-	mid := math.Min(math.Sqrt(midEnergy)/30.0, 1.0)
-	high := math.Min(math.Sqrt(highEnergy)/20.0, 1.0)
+	// Apply Automatic Gain Control (AGC) with decaying max values
+	// Decay max values by 2% every 100ms (half-life of ~3.5 seconds)
+	p.maxLow *= 0.98
+	p.maxMid *= 0.98
+	p.maxHigh *= 0.98
+
+	sqrtLow := math.Sqrt(lowEnergy)
+	sqrtMid := math.Sqrt(midEnergy)
+	sqrtHigh := math.Sqrt(highEnergy)
+
+	// Update max peaks
+	if sqrtLow > p.maxLow { p.maxLow = sqrtLow }
+	if sqrtMid > p.maxMid { p.maxMid = sqrtMid }
+	if sqrtHigh > p.maxHigh { p.maxHigh = sqrtHigh }
+
+	// Minimum threshold to prevent division by near-zero during silence
+	minThreshold := 10.0
+	if p.maxLow < minThreshold { p.maxLow = minThreshold }
+	if p.maxMid < minThreshold { p.maxMid = minThreshold }
+	if p.maxHigh < minThreshold { p.maxHigh = minThreshold }
+
+	// Normalize energies relative to their dynamic peaks (0.0 to 1.0)
+	low := sqrtLow / p.maxLow
+	mid := sqrtMid / p.maxMid
+	high := sqrtHigh / p.maxHigh
 
 	// Beat Detection
 	p.energyHist = append(p.energyHist, lowEnergy)
@@ -135,6 +208,12 @@ func (p *FeatureProcessor) Compute(samples []float64) (AudioFeatures, error) {
 			}
 		}
 		p.lastBeat = time.Now()
+	}
+
+	if vol == 0 {
+		low = 0
+		mid = 0
+		high = 0
 	}
 
 	return AudioFeatures{

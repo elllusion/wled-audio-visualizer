@@ -23,6 +23,8 @@ func main() {
 	port := flag.String("port", "4048", "DDP port (only used with DDP protocol)")
 	simulate := flag.Bool("simulate", true, "Use simulated audio data (default true)")
 	soundcard := flag.Bool("soundcard", false, "Use soundcard input (instead of audio file)")
+	deviceType := flag.String("device", "playback", "Soundcard device type: 'playback' or 'record'")
+	useJson := flag.Bool("json", false, "Use standard JSON API instead of custom binary protocol")
 
 	flag.Parse()
 
@@ -35,8 +37,8 @@ func main() {
 			log.Println("Initializing simulated soundcard...")
 			audioSource = NewSimulatedAudio()
 		} else {
-			log.Println("Initializing real soundcard (WASAPI Loopback)...")
-			audioSource, err = NewSoundcardAudio()
+			log.Printf("Initializing real soundcard (WASAPI %s)...", *deviceType)
+			audioSource, err = NewSoundcardAudio(*deviceType)
 			if err != nil {
 				log.Fatalf("Failed to initialize soundcard: %v", err)
 			}
@@ -62,8 +64,8 @@ func main() {
 			log.Fatalf("Failed to initialize DDP client: %v", err)
 		}
 	} else {
-		log.Println("Initializing WebSocket protocol...")
-		wledClient, err = NewWLEDClient(*ip)
+		log.Printf("Initializing WebSocket protocol (JSON: %v)...", *useJson)
+		wledClient, err = NewWLEDClient(*ip, *useJson)
 		if err != nil {
 			log.Fatalf("Failed to initialize WebSocket client: %v", err)
 		}

@@ -7,6 +7,6 @@ import (
 	"errors"
 )
 
-func NewSoundcardAudio() (AudioSource, error) {
+func NewSoundcardAudio(deviceType string) (AudioSource, error) {
 	return nil, errors.New("real soundcard capture is only implemented for Windows WASAPI loopback right now")
 }

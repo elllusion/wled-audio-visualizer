@@ -11,11 +11,12 @@ import (
 
 // WLEDClient is a WebSocket client for WLED
 type WLEDClient struct {
-	conn *websocket.Conn
+	conn    *websocket.Conn
+	useJson bool
 }
 
 // NewWLEDClient creates a new WLED WebSocket client
-func NewWLEDClient(ip string) (*WLEDClient, error) {
+func NewWLEDClient(ip string, useJson bool) (*WLEDClient, error) {
 	u := url.URL{Scheme: "ws", Host: ip, Path: "/ws"}
 	log.Printf("Connecting to WLED WebSocket at %s", u.String())
 
@@ -24,7 +25,7 @@ func NewWLEDClient(ip string) (*WLEDClient, error) {
 		return nil, fmt.Errorf("dial error: %v", err)
 	}
 
-	client := &WLEDClient{conn: c}
+	client := &WLEDClient{conn: c, useJson: useJson}
 	
 	// Start a read loop to discard incoming messages and handle pings/pongs
 	// This is required by gorilla/websocket to prevent connection closure.
@@ -63,24 +64,43 @@ func (w *WLEDClient) SendUpdate(features AudioFeatures) error {
 		sx = 255
 	}
 
-	// Construct WLED JSON API payload
-	payload := map[string]any{
-		"v":   false, // Don't need state back
-		"bri": bri,
-		"seg": []map[string]any{
-			{
-				"col": [][]int{{r, g, b}},
-				"sx":  sx,
+	if w.useJson {
+		// Construct WLED JSON API payload (heavy but compatible)
+		payload := map[string]any{
+			"v":   false, // Don't need state back
+			"bri": bri,
+			"seg": []map[string]any{
+				{
+					"col": [][]int{{r, g, b}},
+					"sx":  sx,
+				},
 			},
-		},
+		}
+
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		return w.conn.WriteMessage(websocket.TextMessage, data)
 	}
 
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return err
+	// Construct custom binary audio payload (6 bytes)
+	// Byte 0: Protocol ID (3 = BINARY_PROTOCOL_AUDIO)
+	// Byte 1: Brightness
+	// Byte 2: Red
+	// Byte 3: Green
+	// Byte 4: Blue
+	// Byte 5: Speed
+	payload := []byte{
+		3,
+		byte(bri),
+		byte(r),
+		byte(g),
+		byte(b),
+		byte(sx),
 	}
 
-	return w.conn.WriteMessage(websocket.TextMessage, data)
+	return w.conn.WriteMessage(websocket.BinaryMessage, payload)
 }
 
 // Close closes the WebSocket connection

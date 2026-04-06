@@ -23,7 +23,7 @@ type SoundcardAudio struct {
 	buffer    *bytes.Buffer
 }
 
-func NewSoundcardAudio() (*SoundcardAudio, error) {
+func NewSoundcardAudio(deviceType string) (*SoundcardAudio, error) {
 	if err := ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED); err != nil {
 		return nil, err
 	}
@@ -36,7 +36,11 @@ func NewSoundcardAudio() (*SoundcardAudio, error) {
 	defer mmde.Release()
 
 	var mmd *wca.IMMDevice
-	if err := mmde.GetDefaultAudioEndpoint(wca.ERender, wca.EConsole, &mmd); err != nil {
+	dataFlow := wca.ERender
+	if deviceType == "record" {
+		dataFlow = wca.ECapture
+	}
+	if err := mmde.GetDefaultAudioEndpoint(uint32(dataFlow), wca.EConsole, &mmd); err != nil {
 		ole.CoUninitialize()
 		return nil, err
 	}
@@ -55,8 +59,13 @@ func NewSoundcardAudio() (*SoundcardAudio, error) {
 		return nil, err
 	}
 
-	// Initialize AudioClient in loopback mode with 1-second buffer
-	if err := ac.Initialize(wca.AUDCLNT_SHAREMODE_SHARED, wca.AUDCLNT_STREAMFLAGS_LOOPBACK, 10000000, 0, wfx, nil); err != nil {
+	// Initialize AudioClient
+	streamFlags := uint32(wca.AUDCLNT_STREAMFLAGS_LOOPBACK)
+	if deviceType == "record" {
+		streamFlags = 0 // No loopback for actual recording devices
+	}
+
+	if err := ac.Initialize(wca.AUDCLNT_SHAREMODE_SHARED, streamFlags, 10000000, 0, wfx, nil); err != nil {
 		ac.Release()
 		ole.CoUninitialize()
 		return nil, err
