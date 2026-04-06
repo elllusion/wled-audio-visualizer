@@ -30,7 +30,7 @@ WLED Audio Visualizer is a lightweight, high-performance command-line tool writt
 Clone the repository and build the executable:
 
 ```bash
-git clone https://github.com/yourusername/wled-audio-visualizer.git
+git clone https://github.com/elllusion/wled-audio-visualizer.git
 cd wled-audio-visualizer
 go build -o wled-audio.exe
 ```
